@@ -4,8 +4,10 @@ dist
 .env
 bun.lockb
 
-public/uploads/*.png
-public/uploads/*.jpg
-public/uploads/*.jpeg
-public/uploads/*.gif
-public/uploads/*.webp
+# Ignore all uploaded files, including in subdirectories (e.g. "本番環境/"),
+# not just directly under public/uploads/.
+public/uploads/**
+!public/uploads/.gitkeep
+
+# Local DB dumps/backups should never be committed.
+SQL/

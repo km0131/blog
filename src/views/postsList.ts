@@ -1,7 +1,9 @@
 import { layout } from './layout'
 import { marked } from 'marked'
+import { sanitizePostHtml } from '../lib/sanitize'
+import { escapeHtml } from '../lib/html'
 
-export function renderPostsList(posts: any[], notice: any = null) {
+export function renderPostsList(posts: any[], notice: any = null, currentUser?: { username: string; role: string } | null) {
   function extractFirstImage(body: string) {
   if (!body) return ''
   const m = body.match(/!\[[^\]]*\]\(([^)]+)\)/)
@@ -49,13 +51,13 @@ export function renderPostsList(posts: any[], notice: any = null) {
           <p class="text-xs tracking-[0.2em] uppercase text-orange-500 font-bold">Notice</p>
           <h2 class="text-xl font-bold mt-1">${escapeHtml(notice.title || 'お知らせ')}</h2>
         </div>
-        <a href="/notice/edit" class="btn-soft font-bold text-sm">お知らせを編集</a>
+        ${currentUser ? `<a href="/notice/edit" class="btn-soft font-bold text-sm">お知らせを編集</a>` : ''}
       </div>
       <div class="content-prose text-left">
-        ${marked.parse(String(notice.body_markdown || ''))}
+        ${sanitizePostHtml(String(marked.parse(String(notice.body_markdown || ''))))}
       </div>
     </section>
-  ` : `
+  ` : (currentUser ? `
     <section class="paper-frame p-5 md:p-6 mb-0 border-l-4 border-orange-300">
       <div class="flex items-center justify-between gap-4">
         <div>
@@ -65,7 +67,7 @@ export function renderPostsList(posts: any[], notice: any = null) {
         <a href="/notice/edit" class="btn-soft font-bold text-sm">お知らせを作成</a>
       </div>
     </section>
-  `
+  ` : '')
 
   const html = `<!DOCTYPE html>
 <html lang="ja">
@@ -173,6 +175,19 @@ export function renderPostsList(posts: any[], notice: any = null) {
     <div class="max-w-4xl mx-auto flex flex-col items-center">
       <a href="/" class="font-hand text-4xl text-orange-700 mb-1">OneLife</a>
       <p class="text-[10px] tracking-[0.2em] opacity-50 uppercase">こま & るる</p>
+      ${currentUser ? `
+        <p class="text-xs opacity-60 mt-2">
+          ${escapeHtml(currentUser.username)} でログイン中
+          ${currentUser.role === 'parent' ? `<a href="/account/new" class="ml-2 underline hover:opacity-100">アカウントを追加</a>` : ''}
+          <form method="POST" action="/logout" class="inline">
+            <button type="submit" class="ml-2 underline hover:opacity-100">ログアウト</button>
+          </form>
+        </p>
+      ` : `
+        <p class="text-xs opacity-60 mt-2">
+          <a href="/login" class="underline hover:opacity-100">ログイン</a>
+        </p>
+      `}
     </div>
   </nav>
 
@@ -187,9 +202,11 @@ export function renderPostsList(posts: any[], notice: any = null) {
         <h2 class="section-title text-2xl font-bold">記事の一覧</h2>
         <p class="text-xs opacity-60">わんことの何気ない日常を綴っています</p>
       </div>
-      <a href="/posts/new" class="btn-soft font-bold self-start md:mt-2">
-        <span class="mr-1">＋</span> 新しく書く
-      </a>
+      ${currentUser ? `
+        <a href="/posts/new" class="btn-soft font-bold self-start md:mt-2">
+          <span class="mr-1">＋</span> 新しく書く
+        </a>
+      ` : ''}
     </div>
 
     <!-- 投稿リスト (JavaScriptで生成される items 部分を想定) -->
@@ -208,14 +225,4 @@ export function renderPostsList(posts: any[], notice: any = null) {
 </html>`
 
   return html
-}
-
-function escapeHtml(s: any) {
-  if (!s) return ''
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
 }

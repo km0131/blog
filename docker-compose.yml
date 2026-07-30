@@ -12,8 +12,11 @@ services:
     environment:
       - NODE_ENV=development
       # 💡 Bunのプログラムから一発でPostgresに繋げられるように環境変数を追加
-      - DATABASE_URL=postgres://blog_user:secure_password@db:5432/blog_db
-    command: ["bun", "src/index.ts"]
+      - DATABASE_URL=${DATABASE_URL}
+      - JWT_SECRET=${JWT_SECRET}
+      - COOKIE_SECURE=${COOKIE_SECURE:-false}
+      - PARENT_USERNAME=${PARENT_USERNAME:-}
+      - PARENT_PASSWORD=${PARENT_PASSWORD:-}
     depends_on:
       - db
 
@@ -22,11 +25,12 @@ services:
     image: pgvector/pgvector:pg16
     restart: always
     ports:
-      - "5432:5432" 
+      # ホストのlocalhostからのみ接続可能にする（外部ネットワークに公開しない）
+      - "127.0.0.1:5432:5432"
     environment:
-      - POSTGRES_USER=blog_user
-      - POSTGRES_PASSWORD=secure_password
-      - POSTGRES_DB=blog_db
+      - POSTGRES_USER=${POSTGRES_USER}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+      - POSTGRES_DB=${POSTGRES_DB}
     # メモリ4GB環境向けのチューニング
     command: >
       postgres

@@ -1,15 +1,6 @@
 {
   "name": "my-dog-blog",
   "version": "0.1.0",
-  "private": true,
-  "scripts": {
-    "dev": "bun src/index.ts",
-    "start": "bun src/index.ts",
-    "db:setup": "bun src/scripts/db_setup.ts",
-    "db:check": "bun src/scripts/db_check.ts",
-    "build:frontend": "bun build src/frontend/editor.ts --outdir public --format esm",
-    "build": "bun run build:frontend && bun run db:setup"
-  },
   "dependencies": {
     "@tiptap/core": "*",
     "@tiptap/extension-document": "^3.22.5",
@@ -18,10 +9,24 @@
     "@tiptap/extension-paragraph": "^3.22.5",
     "@tiptap/extension-text": "^3.22.5",
     "@tiptap/starter-kit": "*",
+    "@types/sanitize-html": "^2.16.1",
     "hono": "*",
     "marked": "*",
     "postgres": "*",
+    "sanitize-html": "^2.17.6",
     "sqlite3": "^6.0.1",
     "turndown": "*"
+  },
+  "private": true,
+  "scripts": {
+    "dev": "bun src/index.ts",
+    "start": "bun src/index.ts",
+    "db:setup": "bun src/scripts/db_setup.ts",
+    "db:check": "bun src/scripts/db_check.ts",
+    "build:frontend": "bun build src/frontend/editor.ts --outdir public --format esm",
+    "build": "bun run build:frontend && bun run db:setup",
+    "test:unit": "bun test --path-ignore-patterns='**/*.integration.test.ts'",
+    "test:integration": "bun test src/lib/db.integration.test.ts",
+    "test": "bun run test:unit && bun run test:integration"
   }
 }

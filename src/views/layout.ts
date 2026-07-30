@@ -1,4 +1,6 @@
-export function layout(title: string, content: string) {
+import { escapeHtml } from '../lib/html'
+
+export function layout(title: string, content: string, currentUser?: { username: string; role: string } | null) {
   return `<!doctype html>
 <html lang="ja">
 <head>
@@ -122,6 +124,15 @@ export function layout(title: string, content: string) {
     <header class="mb-10 text-center">
       <a href="/" class="font-hand text-4xl md:text-5xl text-orange-700 mb-1 inline-block">OneLife</a>
       <p class="text-[10px] tracking-[0.2em] opacity-50 uppercase">こま & るる</p>
+      ${currentUser ? `
+        <p class="text-xs opacity-60 mt-2">
+          ${escapeHtml(currentUser.username)} でログイン中
+          ${currentUser.role === 'parent' ? `<a href="/account/new" class="ml-2 underline hover:opacity-100">アカウントを追加</a>` : ''}
+          <form method="POST" action="/logout" class="inline">
+            <button type="submit" class="ml-2 underline hover:opacity-100">ログアウト</button>
+          </form>
+        </p>
+      ` : ''}
     </header>
     <main>
       ${content}

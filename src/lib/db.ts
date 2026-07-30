@@ -1,4 +1,5 @@
 import postgres from 'postgres'
+import { stripMarkdown, isVideoUrl } from './html'
 
 const DATABASE_URL = process.env.DATABASE_URL || 'postgres://blog_user:secure_password@localhost:5432/blog_db'
 export const sql = postgres(DATABASE_URL, { max: 10 })
@@ -56,21 +57,6 @@ export async function upsertNotice({ title, body_markdown }:{title:string, body_
   return { id: res[0]?.id ?? null }
 }
 
-function stripMarkdown(text: string) {
-  return String(text || '')
-    .replace(/<img\b[^>]*>/gi, ' ')
-    .replace(/<\/?(?:h[1-6]|p|div|span|br|hr|figure|figcaption|section|article|header|footer|a|strong|em|b|i|u|ul|ol|li|blockquote|code|pre|table|thead|tbody|tr|td|th)[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/!\[[^\]]*\]\(([^)]+)\)/g, '')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/[>*_~#-]/g, ' ')
-    .replace(/\r?\n+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
 export async function getPost(id: number) {
   const rows = await sql`
     SELECT
@@ -96,7 +82,7 @@ export async function createPost({ title, body_markdown, cover_image = null, tag
   const imageUrls = body_markdown.match(/!\[.*?\]\((.*?)\)/g)?.map(m => {
     const mm = m.match(/\((.*?)\)/)
     return mm ? mm[1] : ''
-  }).filter(Boolean) || []
+  }).filter(Boolean).filter(u => !isVideoUrl(u)) || []
 
   const firstUrl = imageUrls.length > 0 ? imageUrls[0] : null
   let thumbnailId: number | null = null
@@ -145,11 +131,11 @@ async function resolveCoverImageId(body_markdown: string, cover_image: number|st
     return cover_image
   }
 
-  // 1. Markdownから全画像URLを抽出
+  // 1. Markdownから全画像URLを抽出(動画URLは除く。カバー画像には使わない)
   const imageUrls = body_markdown.match(/!\[.*?\]\((.*?)\)/g)?.map(m => {
     const mm = m.match(/\((.*?)\)/)
     return mm ? mm[1] : ''
-  }).filter(Boolean) || []
+  }).filter(Boolean).filter(u => !isVideoUrl(u)) || []
 
   // 2. 一番上のリンク（配列の最初の要素）が存在するかチェック
   const firstUrl = imageUrls.length > 0 ? imageUrls[0] : null
@@ -187,6 +173,24 @@ export async function createUpload({ original_name, stored_name, url_path, mime_
   const [res] = await sql`
     INSERT INTO uploads (original_name, stored_name, url_path, mime_type, size_bytes)
     VALUES (${original_name}, ${stored_name}, ${url_path}, ${mime_type}, ${size_bytes})
+    RETURNING id
+  `
+  return { lastInsertRowid: res?.id ?? null }
+}
+
+export async function getUserByUsername(username: string) {
+  const rows = await sql`
+    SELECT id, username, password_hash, role, created_at
+    FROM users
+    WHERE username = ${username}
+  `
+  return rows.length ? rows[0] : null
+}
+
+export async function createUser({ username, password_hash, role = 'member' }:{username:string,password_hash:string,role?:string}) {
+  const [res] = await sql`
+    INSERT INTO users (username, password_hash, role)
+    VALUES (${username}, ${password_hash}, ${role})
     RETURNING id
   `
   return { lastInsertRowid: res?.id ?? null }

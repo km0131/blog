@@ -13,6 +13,8 @@ RUN bun install
 
 COPY . .
 
+RUN chmod +x docker-entrypoint.sh
+
 EXPOSE 3000
 
-CMD ["bun", "src/index.ts"]
+ENTRYPOINT ["./docker-entrypoint.sh"]

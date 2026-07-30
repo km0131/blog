@@ -1,14 +1,16 @@
 import { layout } from './layout';
 import { marked } from 'marked';
+import { sanitizePostHtml } from '../lib/sanitize';
+import { escapeHtml, convertVideoTags } from '../lib/html';
 
-export function renderPostEditor(post: any = null) {
+export async function renderPostEditor(post: any = null, currentUser?: { username: string; role: string } | null) {
   const isEdit = Boolean(post && post.id)
   // 1. サーバー側で必要な変数の準備
   const title = post ? escapeHtml(post.title) : '';
   const idInput = isEdit ? `<input type="hidden" name="id" value="${post.id}" />` : '';
   
   // サーバー側で初期プレビューHTMLを生成（初回表示用）
-  const initialPreviewHtml = post ? marked(post.body_markdown) : '';
+  const initialPreviewHtml = post ? sanitizePostHtml(convertVideoTags(await marked(post.body_markdown))) : '';
   const heading = isEdit ? '投稿編集' : '投稿作成'
   const saveLabel = isEdit ? '更新して保存' : '保存'
   const pageTitle = isEdit ? '投稿編集 - ワンちゃんブログ' : '投稿作成 - ワンちゃんブログ'
@@ -35,6 +37,8 @@ export function renderPostEditor(post: any = null) {
             <div class="mt-2 flex items-center gap-2">
               <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
               <button type="button" id="insertImageBtn" class="btn-soft my-2 px-3 py-1.5 text-sm">画像を挿入</button>
+              <input type="file" id="videoInput" accept="video/mp4,video/webm,video/quicktime" class="hidden" />
+              <button type="button" id="insertVideoBtn" class="btn-soft my-2 px-3 py-1.5 text-sm">動画を挿入</button>
             </div>
             <div id="editor-root" class="mt-3 border border-orange-100 rounded p-3 min-h-80 bg-white prose prose-sm max-w-none"></div>
             <textarea name="body_markdown" class="hidden"></textarea>
@@ -54,6 +58,7 @@ export function renderPostEditor(post: any = null) {
     <style>
       #editor-root h1, #preview-pane h1 { font-size: 1.875rem; line-height: 2.25rem; font-weight: 700; margin: 0.8em 0 0.4em; }
       #editor-root h2, #preview-pane h2 { font-size: 1.5rem; line-height: 2rem; font-weight: 700; margin: 0.7em 0 0.35em; }
+      #preview-pane video { max-width: 100%; border-radius: 8px; }
     </style>
 
     <script type="module">
@@ -65,7 +70,7 @@ export function renderPostEditor(post: any = null) {
 
       // 編集時の初期値セット（生のMarkdownをエディタにセット）
       ${post ? `
-        const initialMarkdown = ${JSON.stringify(post.body_markdown)};
+        const initialMarkdown = ${JSON.stringify(post.body_markdown).replace(/</g, '\\u003c')};
         if (typeof setMarkdown === 'function') {
           setMarkdown(initialMarkdown);
         } else if (editor && initialMarkdown) {
@@ -79,8 +84,34 @@ export function renderPostEditor(post: any = null) {
       function updatePreview() {
         if (typeof getMarkdown === "function") {
           const md = getMarkdown();
-          previewPane.innerHTML = makeImagesClickable(marked.parse(md));
+          previewPane.innerHTML = makeImagesClickable(convertVideoTags(marked.parse(md)));
         }
+      }
+
+      const VIDEO_MIME_BY_EXT = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime' };
+
+      function isVideoUrl(url) {
+        const clean = String(url || '').split(/[?#]/)[0].toLowerCase();
+        return Object.keys(VIDEO_MIME_BY_EXT).some((ext) => clean.endsWith(ext));
+      }
+
+      function getFirstImageUrl(md) {
+        for (const m of md.matchAll(/!\\[.*?\\]\\((.*?)\\)/g)) {
+          if (!isVideoUrl(m[1])) return m[1];
+        }
+        return null;
+      }
+
+      // Same-syntax trick as photos (![label](url)): marked always renders
+      // image syntax as <img>, so uploaded videos need this same conversion
+      // the server applies (see convertVideoTags in src/lib/html.ts).
+      function convertVideoTags(html) {
+        return String(html).replace(/<img\\s+([^>]*?)src="([^"]+)"([^>]*)>/g, (match, before, src) => {
+          const clean = src.split(/[?#]/)[0].toLowerCase();
+          const ext = Object.keys(VIDEO_MIME_BY_EXT).find((e) => clean.endsWith(e));
+          if (!ext) return match;
+          return '<video controls preload="metadata" class="post-video"><source src="' + src + '" type="' + VIDEO_MIME_BY_EXT[ext] + '"></video>';
+        });
       }
 
       // Wrap images with anchors and set display width (client-side DOM safer)
@@ -107,7 +138,7 @@ export function renderPostEditor(post: any = null) {
           return container.innerHTML
         } catch (e) {
           // fallback to simple regex replace
-          return String(html).replace(/<img\s+([^>]*?)src="([^"]+)"([^>]*)>/g, '<a href="$2" target="_blank" rel="noopener noreferrer"><img $1src="$2"$3 width="300"></a>')
+          return String(html).replace(/<img\\s+([^>]*?)src="([^"]+)"([^>]*)>/g, '<a href="$2" target="_blank" rel="noopener noreferrer"><img $1src="$2"$3 width="300"></a>')
         }
       }
 
@@ -120,13 +151,13 @@ export function renderPostEditor(post: any = null) {
         editor.on("update", updatePreview);
       }
 
-      // 画像アップロード処理: 共通関数 + input change で自動実行
-      async function uploadAndInsert(file, button) {
+      // アップロード処理: 画像・動画共通の関数 + input change で自動実行
+      async function uploadAndInsert(file, button, inputEl) {
         if (!editor) return;
-        if (!file) { alert("画像を選択してください"); return; }
+        if (!file) { alert("ファイルを選択してください"); return; }
 
         const fd = new FormData();
-        fd.append("image", file);
+        fd.append("file", file);
         const oldLabel = button?.textContent || '';
         if (button) { button.textContent = "アップロード中..."; button.disabled = true; }
 
@@ -138,7 +169,7 @@ export function renderPostEditor(post: any = null) {
           }
           try {
             const existingMd = (typeof getMarkdown === 'function') ? getMarkdown() : (document.querySelector('textarea[name="body_markdown"]')?.value || '')
-            const base = file.name || 'image'
+            const base = file.name || 'upload'
             const token = '![' + base + ']'
             const count = existingMd.split(token).length - 1
             const label = count > 0 ? base + ' (' + (count + 1) + ')' : base
@@ -146,31 +177,38 @@ export function renderPostEditor(post: any = null) {
           } catch (e) {
             editor.chain().focus().insertContent('![' + file.name + '](' + data.url + ')').run();
           }
-          const input = document.getElementById("imageInput");
-          if (input) input.value = "";
+          if (inputEl) inputEl.value = "";
           // update preview immediately
           updatePreview();
         } catch (e) {
-          alert("画像アップロードに失敗しました: " + e.message);
+          alert("アップロードに失敗しました: " + e.message);
         } finally {
           if (button) { button.textContent = oldLabel; button.disabled = false; }
         }
       }
 
-      const insertBtn = document.getElementById("insertImageBtn");
-      const inputEl = document.getElementById("imageInput");
+      const insertImageBtn = document.getElementById("insertImageBtn");
+      const imageInputEl = document.getElementById("imageInput");
+      const insertVideoBtn = document.getElementById("insertVideoBtn");
+      const videoInputEl = document.getElementById("videoInput");
 
-      if (insertBtn) {
-        insertBtn.addEventListener("click", async () => {
-          inputEl?.click();
+      if (insertImageBtn) {
+        insertImageBtn.addEventListener("click", () => { imageInputEl?.click(); });
+      }
+      if (imageInputEl) {
+        imageInputEl.addEventListener('change', async (ev) => {
+          const file = ev.target.files?.[0];
+          await uploadAndInsert(file, null, imageInputEl);
         });
       }
 
-      if (inputEl) {
-        inputEl.addEventListener('change', async (ev) => {
+      if (insertVideoBtn) {
+        insertVideoBtn.addEventListener("click", () => { videoInputEl?.click(); });
+      }
+      if (videoInputEl) {
+        videoInputEl.addEventListener('change', async (ev) => {
           const file = ev.target.files?.[0];
-          // call uploadAndInsert without a button (null) so UI isn't blocked
-          await uploadAndInsert(file, null);
+          await uploadAndInsert(file, null, videoInputEl);
         });
       }
 
@@ -180,8 +218,7 @@ export function renderPostEditor(post: any = null) {
         const title = form.querySelector('input[name="title"]').value;
         const md = (typeof getMarkdown === "function") ? getMarkdown() : "";
         const id = form.querySelector('input[name="id"]')?.value;
-        const imageMatch = md.match(/!\[.*?\]\((.*?)\)/);
-        const coverImageUrl = imageMatch ? imageMatch[1] : null;
+        const coverImageUrl = getFirstImageUrl(md);
 
         const obj = { id, title, body_markdown: md, cover_image_url: coverImageUrl };
         const res = await fetch("/api/posts", {
@@ -199,15 +236,5 @@ export function renderPostEditor(post: any = null) {
     </script>
   `;
 
-  return layout(pageTitle, content);
-}
-
-function escapeHtml(s: any) {
-  if (!s) return '';
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
+  return layout(pageTitle, content, currentUser);
 }

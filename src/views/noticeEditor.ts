@@ -1,6 +1,7 @@
 import { layout } from './layout'
+import { escapeHtml } from '../lib/html'
 
-export function renderNoticeEditor(notice: any = null) {
+export function renderNoticeEditor(notice: any = null, currentUser?: { username: string; role: string } | null) {
   const title = escapeHtml(notice?.title || '')
   const body = escapeHtml(notice?.body_markdown || '')
   const pageTitle = 'お知らせ編集 - ワンちゃんブログ'
@@ -53,15 +54,5 @@ export function renderNoticeEditor(notice: any = null) {
     </script>
   `
 
-  return layout(pageTitle, content)
-}
-
-function escapeHtml(s: any) {
-  if (!s) return ''
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+  return layout(pageTitle, content, currentUser)
 }

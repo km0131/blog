@@ -6,8 +6,23 @@ import fs from 'fs'
 import { renderPostsList } from './views/postsList'
 import { renderPostEditor } from './views/postEditor'
 import { renderNoticeEditor } from './views/noticeEditor'
+import { renderLoginPage } from './views/login'
+import { renderCreateAccountPage } from './views/createAccount'
 import { layout } from './views/layout'
-import { listPosts, getPost, getNotice, upsertNotice, createPost, updatePost, createUpload, sql } from './lib/db'
+import { listPosts, getPost, getNotice, upsertNotice, createPost, updatePost, createUpload, getUserByUsername, createUser, sql } from './lib/db'
+import { sanitizePostHtml } from './lib/sanitize'
+import { escapeHtml, makeImagesClickable, extractFirstImage, removeFirstImageFromHtml, looksLikeImage, looksLikeVideo, convertVideoTags } from './lib/html'
+import {
+  requireAuthPage,
+  requireAuthApi,
+  requireParentRole,
+  getCurrentUser,
+  hashPassword,
+  verifyPasswordHash,
+  createToken,
+  setAuthCookie,
+  clearAuthCookie,
+} from './lib/auth'
 
 const app = new Hono()
 
@@ -54,14 +69,13 @@ app.get('/favicon/*', async (c) => {
   })
 })
 
-app.use('/', serveStatic({ root: './public' }))
-
 // ルートにアクセスがあった場合は投稿一覧を表示する
 app.get('/', async (c) => {
   try {
     const posts = await listPosts()
     const notice = await getNotice()
-    return c.html(renderPostsList(posts, notice))
+    const currentUser = await getCurrentUser(c)
+    return c.html(renderPostsList(posts, notice, currentUser))
   } catch (err) {
     return c.text('Failed to load posts: ' + String(err), 500)
   }
@@ -70,7 +84,12 @@ app.get('/', async (c) => {
 // API: health
 app.get('/api/health', (c) => c.text('ok'))
 
-app.post('/api/uploads', async (c) => {
+const IMAGE_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+const VIDEO_MIME_TYPES = new Set(['video/mp4', 'video/webm', 'video/quicktime'])
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024
+const MAX_VIDEO_BYTES = 300 * 1024 * 1024
+
+app.post('/api/uploads', requireAuthApi, async (c) => {
   try {
     const contentType = c.req.header('content-type') || ''
     if (!contentType.includes('multipart/form-data')) {
@@ -78,42 +97,49 @@ app.post('/api/uploads', async (c) => {
     }
 
     const form = await c.req.formData()
-    const file = form.get('image')
+    const file = form.get('file')
     if (!(file instanceof File)) {
-      return c.json({ ok: false, error: 'image file is required' }, 400)
+      return c.json({ ok: false, error: 'file is required' }, 400)
     }
 
-    const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
-    if (!file.type || !allowedTypes.has(file.type)) {
-      return c.json({ ok: false, error: 'unsupported image type (use jpg/png/webp/gif)' }, 400)
+    const isImage = IMAGE_MIME_TYPES.has(file.type)
+    const isVideo = VIDEO_MIME_TYPES.has(file.type)
+    if (!isImage && !isVideo) {
+      return c.json({ ok: false, error: 'unsupported file type (photos: jpg/png/webp/gif, video: mp4/webm/mov)' }, 400)
     }
 
-    const maxBytes = 20 * 1024 * 1024
+    const maxBytes = isVideo ? MAX_VIDEO_BYTES : MAX_IMAGE_BYTES
     if (file.size > maxBytes) {
-      return c.json({ ok: false, error: 'file too large (max 20MB)' }, 400)
+      return c.json({ ok: false, error: `file too large (max ${maxBytes / (1024 * 1024)}MB)` }, 400)
     }
 
-    const bytes = new Uint8Array(await file.arrayBuffer())
-    if (!looksLikeImage(bytes, file.type)) {
-      return c.json({ ok: false, error: 'file content is not a valid image' }, 400)
+    // Only read a small header slice for the magic-byte check — videos can be
+    // hundreds of MB, and buffering the whole thing here would be wasteful on
+    // a low-spec server. The actual write below streams the File directly.
+    const headerBytes = new Uint8Array(await file.slice(0, 32).arrayBuffer())
+    const looksValid = isVideo ? looksLikeVideo(headerBytes, file.type) : looksLikeImage(headerBytes, file.type)
+    if (!looksValid) {
+      return c.json({ ok: false, error: `file content is not a valid ${isVideo ? 'video' : 'image'}` }, 400)
     }
 
     const uploadsDir = path.join(process.cwd(), 'public', 'uploads')
     if (!fs.existsSync(uploadsDir)) fs.mkdirSync(uploadsDir, { recursive: true })
 
-    const safeName = (file.name || 'image')
+    const safeName = (file.name || 'upload')
       .replace(/[^a-zA-Z0-9._-]/g, '_')
       .replace(/^_+/, '')
     const ext = path.extname(safeName) || '.bin'
-    const base = path.basename(safeName, ext) || 'image'
+    const base = path.basename(safeName, ext) || 'upload'
     const finalName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${base}${ext}`
     const outputPath = path.join(uploadsDir, finalName)
     const urlPath = `/uploads/${finalName}`
 
-    await Bun.write(outputPath, bytes)
+    // Pass the File (Blob) straight through instead of materializing a
+    // Uint8Array copy of the whole thing in JS.
+    await Bun.write(outputPath, file)
 
     const saved = await createUpload({
-      original_name: file.name || 'image',
+      original_name: file.name || 'upload',
       stored_name: finalName,
       url_path: urlPath,
       mime_type: file.type,
@@ -138,8 +164,38 @@ app.get('/uploads/*', async (c) => {
   }
 
   const file = Bun.file(abs)
+  const contentType = file.type || 'application/octet-stream'
+  const totalSize = file.size
+
+  // Video needs Range support for seeking/scrubbing — without it the browser
+  // has to re-download from the start every time, wasteful on a low-spec
+  // server's bandwidth. Photos don't need this, but serving them through the
+  // same 206-capable path is harmless.
+  const rangeHeader = c.req.header('range')
+  const rangeMatch = rangeHeader?.match(/^bytes=(\d*)-(\d*)$/)
+  if (rangeMatch && (rangeMatch[1] !== '' || rangeMatch[2] !== '')) {
+    const start = rangeMatch[1] !== '' ? Number(rangeMatch[1]) : 0
+    const end = rangeMatch[2] !== '' ? Number(rangeMatch[2]) : totalSize - 1
+
+    if (Number.isFinite(start) && Number.isFinite(end) && start >= 0 && start <= end && end < totalSize) {
+      const chunk = file.slice(start, end + 1)
+      return c.body(chunk as any, 206, {
+        'Content-Type': contentType,
+        'Content-Range': `bytes ${start}-${end}/${totalSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(end - start + 1),
+        'Cache-Control': 'public, max-age=31536000, immutable',
+      })
+    }
+
+    return c.body(null, 416, {
+      'Content-Range': `bytes */${totalSize}`,
+    })
+  }
+
   return c.body(file as any, 200, {
-    'Content-Type': file.type || 'application/octet-stream',
+    'Content-Type': contentType,
+    'Accept-Ranges': 'bytes',
     'Cache-Control': 'public, max-age=31536000, immutable',
   })
 })
@@ -148,31 +204,32 @@ app.get('/posts', async (c) => {
   try {
     const posts = await listPosts()
     const notice = await getNotice()
-    return c.html(renderPostsList(posts, notice))
+    const currentUser = await getCurrentUser(c)
+    return c.html(renderPostsList(posts, notice, currentUser))
   } catch (err) {
     return c.text('Failed to load posts: ' + String(err), 500)
   }
 })
 
-app.get('/notice/edit', async (c) => {
+app.get('/notice/edit', requireAuthPage, async (c) => {
   try {
     const notice = await getNotice()
-    return c.html(renderNoticeEditor(notice))
+    return c.html(renderNoticeEditor(notice, c.get('user')))
   } catch (err) {
     return c.text('Failed to load notice: ' + String(err), 500)
   }
 })
 
-app.get('/posts/new', async (c) => {
-  return c.html(renderPostEditor(null))
+app.get('/posts/new', requireAuthPage, async (c) => {
+  return c.html(await renderPostEditor(null, c.get('user')))
 })
 
-app.get('/posts/:id/edit', async (c) => {
+app.get('/posts/:id/edit', requireAuthPage, async (c) => {
   const id = Number(c.req.param('id'))
   try {
     const post = await getPost(id)
     if (!post) return c.text('Not found', 404)
-    return c.html(renderPostEditor(post))
+    return c.html(await renderPostEditor(post, c.get('user')))
   } catch (err) {
     return c.text('Failed to load post: ' + String(err), 500)
   }
@@ -183,9 +240,10 @@ app.get('/posts/:id', async (c) => {
   try {
     const post = await getPost(id)
     if (!post) return c.text('Not found', 404)
+    const currentUser = await getCurrentUser(c)
     const featuredImage = String(post.cover_image_url || '').trim() || extractFirstImage(post.body_markdown || '')
     const html = removeFirstImageFromHtml(
-      makeImagesClickable(await marked(post.body_markdown)),
+      makeImagesClickable(sanitizePostHtml(convertVideoTags(await marked(post.body_markdown)))),
       featuredImage
     )
     const createdAt = post.created_at ? new Date(post.created_at) : null
@@ -198,7 +256,7 @@ app.get('/posts/:id', async (c) => {
         <div class="meta-info flex items-center justify-between gap-4 flex-wrap">
           <span>${metaDate || 'Created post'}</span>
           <div class="flex items-center gap-2">
-            <a href="/posts/${post.id}/edit" class="btn-soft font-bold">編集する</a>
+            ${currentUser ? `<a href="/posts/${post.id}/edit" class="btn-soft font-bold">編集する</a>` : ''}
             <a href="/posts" class="btn-soft font-bold">一覧に戻る</a>
           </div>
         </div>
@@ -213,13 +271,13 @@ app.get('/posts/:id', async (c) => {
         <a href="/posts" class="text-sm opacity-60 hover:opacity-100 transition">一覧に戻る</a>
       </div>
     `
-    return c.html(layout(escapeHtml(post.title) + ' - ワンちゃんブログ', content))
+    return c.html(layout(escapeHtml(post.title) + ' - ワンちゃんブログ', content, currentUser))
   } catch (err) {
     return c.text('Failed to load post: ' + String(err), 500)
   }
 })
 
-app.post('/api/posts', async (c) => {
+app.post('/api/posts', requireAuthApi, async (c) => {
   try {
     const body = await c.req.json()
     const id = Number(body.id || 0)
@@ -259,7 +317,7 @@ app.post('/api/posts', async (c) => {
   }
 })
 
-app.post('/api/notice', async (c) => {
+app.post('/api/notice', requireAuthApi, async (c) => {
   try {
     const body = await c.req.json()
     const title = String(body.title || 'お知らせ')
@@ -271,75 +329,74 @@ app.post('/api/notice', async (c) => {
   }
 })
 
-function escapeHtml(s: any) {
-  if (!s) return ''
-  return String(s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
-}
+app.get('/login', async (c) => {
+  const error = c.req.query('error') === '1'
+  const next = c.req.query('next') || ''
+  return c.html(renderLoginPage({ error, next }))
+})
 
-function makeImagesClickable(html: string) {
-  // add width attribute to images when rendering server-side previews
-  return html.replace(/<img\s+([^>]*?)src="([^"]+)"([^>]*)>/g, '<a href="$2" target="_blank" rel="noopener noreferrer"><img $1src="$2"$3 width="300"></a>')
-}
+app.post('/login', async (c) => {
+  try {
+    const body = await c.req.parseBody()
+    const username = String(body.username || '')
+    const password = String(body.password || '')
+    const next = String(body.next || '')
 
-function extractFirstImage(body: string) {
-  if (!body) return ''
-  const match = body.match(/!\[[^\]]*\]\(([^)]+)\)/)
-  return match ? match[1] : ''
-}
-
-function removeFirstImageFromHtml(html: string, imageUrl: string) {
-  const target = String(imageUrl || '').trim()
-  if (!target) return html
-
-  const escaped = escapeRegExp(target)
-  const patterns = [
-    new RegExp(`<a\\b[^>]*href="${escaped}"[^>]*>\\s*<img\\b[^>]*src="${escaped}"[^>]*>\\s*</a>`, 'i'),
-    new RegExp(`<a\\b[^>]*href="${escaped}"[^>]*>\\s*<img\\b[^>]*src="${escaped}"[^>]*>`, 'i'),
-    new RegExp(`<img\\b[^>]*src="${escaped}"[^>]*>`, 'i'),
-  ]
-
-  let result = html
-  for (const pattern of patterns) {
-    if (pattern.test(result)) {
-      result = result.replace(pattern, '')
-      break
+    const user = await getUserByUsername(username)
+    const valid = user ? await verifyPasswordHash(password, user.password_hash) : false
+    if (!user || !valid) {
+      const nextParam = next ? `&next=${encodeURIComponent(next)}` : ''
+      return c.redirect(`/login?error=1${nextParam}`)
     }
+
+    const token = await createToken(
+      { sub: user.id, username: user.username, role: user.role },
+      process.env.JWT_SECRET || ''
+    )
+    setAuthCookie(c, token)
+    return c.redirect(next && next.startsWith('/') ? next : '/posts')
+  } catch (err) {
+    return c.text('Failed to log in: ' + String(err), 500)
   }
+})
 
-  return result.trim()
-}
+app.post('/logout', async (c) => {
+  clearAuthCookie(c)
+  return c.redirect('/')
+})
 
-function escapeRegExp(text: string) {
-  return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
+app.get('/account/new', requireAuthPage, requireParentRole, async (c) => {
+  return c.html(renderCreateAccountPage(c.get('user')))
+})
 
-function looksLikeImage(bytes: Uint8Array, mimeType: string) {
-  const isPng = bytes.length >= 8 &&
-    bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 &&
-    bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+app.post('/api/account', requireAuthApi, requireParentRole, async (c) => {
+  try {
+    const body = await c.req.json()
+    const username = String(body.username || '').trim()
+    const password = String(body.password || '')
+    const role = body.role === 'parent' ? 'parent' : 'member'
 
-  const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+    if (!username || password.length < 8) {
+      return c.json({ ok: false, error: 'username と8文字以上のpasswordが必要です' }, 400)
+    }
 
-  const isGif = bytes.length >= 6 &&
-    bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38 &&
-    (bytes[4] === 0x39 || bytes[4] === 0x37) && bytes[5] === 0x61
+    const existing = await getUserByUsername(username)
+    if (existing) {
+      return c.json({ ok: false, error: 'このユーザー名は既に使われています' }, 409)
+    }
 
-  const isWebp =
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46 &&
-    bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50
+    const password_hash = await hashPassword(password)
+    const res = await createUser({ username, password_hash, role })
+    return c.json({ ok: true, id: res.lastInsertRowid })
+  } catch (err) {
+    return c.json({ ok: false, error: String(err) }, 500)
+  }
+})
 
-  if (mimeType === 'image/png') return isPng
-  if (mimeType === 'image/jpeg') return isJpeg
-  if (mimeType === 'image/gif') return isGif
-  if (mimeType === 'image/webp') return isWebp
-  return false
-}
+// Registered after every specific route so dedicated handlers (e.g. /uploads/*
+// with its Range support) always take priority; this only catches static
+// files that have no route of their own.
+app.use('/*', serveStatic({ root: './public' }))
 
 const port = Number(process.env.PORT || 3000)
 console.log(`Listening on http://0.0.0.0:${port}`)
