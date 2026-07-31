@@ -2,6 +2,8 @@
   "name": "my-dog-blog",
   "version": "0.1.0",
   "dependencies": {
+    "@ffmpeg/ffmpeg": "0.12.10",
+    "@ffmpeg/util": "0.12.2",
     "@tiptap/core": "*",
     "@tiptap/extension-document": "^3.22.5",
     "@tiptap/extension-history": "^3.22.5",
@@ -23,7 +25,7 @@
     "start": "bun src/index.ts",
     "db:setup": "bun src/scripts/db_setup.ts",
     "db:check": "bun src/scripts/db_check.ts",
-    "build:frontend": "bun build src/frontend/editor.ts --outdir public --format esm",
+    "build:frontend": "bun build src/frontend/editor.ts --outdir public --format esm && bun build src/frontend/videoConvert.ts --outdir public --format esm && bun build node_modules/@ffmpeg/ffmpeg/dist/esm/worker.js --outdir public --format esm",
     "build": "bun run build:frontend && bun run db:setup",
     "test:unit": "bun test --path-ignore-patterns='**/*.integration.test.ts'",
     "test:integration": "bun test src/lib/db.integration.test.ts",
