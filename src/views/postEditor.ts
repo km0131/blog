@@ -37,7 +37,7 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
             <div class="mt-2 flex items-center gap-2">
               <input type="file" id="imageInput" accept="image/png,image/jpeg,image/webp,image/gif" class="hidden" />
               <button type="button" id="insertImageBtn" class="btn-soft my-2 px-3 py-1.5 text-sm">画像を挿入</button>
-              <input type="file" id="videoInput" accept="video/mp4,video/webm,video/quicktime" class="hidden" />
+              <input type="file" id="videoInput" accept="video/mp4,video/webm,video/quicktime,.mov" class="hidden" />
               <button type="button" id="insertVideoBtn" class="btn-soft my-2 px-3 py-1.5 text-sm">動画を挿入</button>
             </div>
             <div id="editor-root" class="mt-3 border border-orange-100 rounded p-3 min-h-80 bg-white prose prose-sm max-w-none"></div>
@@ -151,14 +151,33 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
         editor.on("update", updatePreview);
       }
 
+      // iPhone(mov)動画をアップロード前にブラウザ上でmp4へ変換する(ffmpeg.wasm、/videoConvert.js内で使う瞬間まで遅延ロード)
+      const videoConvertModule = import("/videoConvert.js");
+
       // アップロード処理: 画像・動画共通の関数 + input change で自動実行
       async function uploadAndInsert(file, button, inputEl) {
         if (!editor) return;
         if (!file) { alert("ファイルを選択してください"); return; }
 
-        const fd = new FormData();
-        fd.append("file", file);
         const oldLabel = button?.textContent || '';
+        let uploadFile = file;
+
+        const { isMovFile, convertMovToMp4 } = await videoConvertModule;
+        if (isMovFile(file)) {
+          if (button) { button.textContent = "動画を変換中..."; button.disabled = true; }
+          try {
+            uploadFile = await convertMovToMp4(file, (progress) => {
+              if (button) button.textContent = '変換中... ' + Math.round(Math.max(0, Math.min(1, progress)) * 100) + '%';
+            });
+          } catch (e) {
+            alert("動画の変換に失敗しました: " + e.message);
+            if (button) { button.textContent = oldLabel; button.disabled = false; }
+            return;
+          }
+        }
+
+        const fd = new FormData();
+        fd.append("file", uploadFile);
         if (button) { button.textContent = "アップロード中..."; button.disabled = true; }
 
         try {
@@ -169,13 +188,13 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
           }
           try {
             const existingMd = (typeof getMarkdown === 'function') ? getMarkdown() : (document.querySelector('textarea[name="body_markdown"]')?.value || '')
-            const base = file.name || 'upload'
+            const base = uploadFile.name || 'upload'
             const token = '![' + base + ']'
             const count = existingMd.split(token).length - 1
             const label = count > 0 ? base + ' (' + (count + 1) + ')' : base
             editor.chain().focus().insertContent('![' + label + '](' + data.url + ')').run();
           } catch (e) {
-            editor.chain().focus().insertContent('![' + file.name + '](' + data.url + ')').run();
+            editor.chain().focus().insertContent('![' + uploadFile.name + '](' + data.url + ')').run();
           }
           if (inputEl) inputEl.value = "";
           // update preview immediately
@@ -198,7 +217,7 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
       if (imageInputEl) {
         imageInputEl.addEventListener('change', async (ev) => {
           const file = ev.target.files?.[0];
-          await uploadAndInsert(file, null, imageInputEl);
+          await uploadAndInsert(file, insertImageBtn, imageInputEl);
         });
       }
 
@@ -208,7 +227,7 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
       if (videoInputEl) {
         videoInputEl.addEventListener('change', async (ev) => {
           const file = ev.target.files?.[0];
-          await uploadAndInsert(file, null, videoInputEl);
+          await uploadAndInsert(file, insertVideoBtn, videoInputEl);
         });
       }
 
