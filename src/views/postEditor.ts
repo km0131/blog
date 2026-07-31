@@ -102,6 +102,17 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
         return null;
       }
 
+      // アップロードした動画URL -> 自動生成したサムネイル画像URL
+      const videoThumbnails = {};
+
+      // 本文に画像が無く動画だけの場合、一覧のカバー画像に動画サムネイルを使う
+      function getFirstVideoThumbnailUrl(md) {
+        for (const m of md.matchAll(/!\\[.*?\\]\\((.*?)\\)/g)) {
+          if (isVideoUrl(m[1]) && videoThumbnails[m[1]]) return videoThumbnails[m[1]];
+        }
+        return null;
+      }
+
       // Same-syntax trick as photos (![label](url)): marked always renders
       // image syntax as <img>, so uploaded videos need this same conversion
       // the server applies (see convertVideoTags in src/lib/html.ts).
@@ -162,7 +173,7 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
         const oldLabel = button?.textContent || '';
         let uploadFile = file;
 
-        const { isMovFile, convertMovToMp4 } = await videoConvertModule;
+        const { isMovFile, isVideoFile, convertMovToMp4, extractThumbnail } = await videoConvertModule;
         if (isMovFile(file)) {
           if (button) { button.textContent = "動画を変換中..."; button.disabled = true; }
           try {
@@ -199,6 +210,25 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
           if (inputEl) inputEl.value = "";
           // update preview immediately
           updatePreview();
+
+          // 動画の場合、一覧のカバー画像用にサムネイルを切り出してアップロードしておく
+          // (失敗しても動画自体のアップロードは成功しているので、ここは静かに諦める)
+          if (isVideoFile(uploadFile)) {
+            if (button) { button.textContent = "サムネイル生成中..."; }
+            try {
+              const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("timed out")), 30000));
+              const thumbFile = await Promise.race([extractThumbnail(uploadFile), timeout]);
+              const thumbFd = new FormData();
+              thumbFd.append("file", thumbFile);
+              const thumbRes = await fetch("/api/uploads", { method: "POST", body: thumbFd });
+              const thumbData = await thumbRes.json();
+              if (thumbRes.ok && thumbData.ok && thumbData.url) {
+                videoThumbnails[data.url] = thumbData.url;
+              }
+            } catch (e) {
+              console.warn("動画サムネイルの生成に失敗しました:", e);
+            }
+          }
         } catch (e) {
           alert("アップロードに失敗しました: " + e.message);
         } finally {
@@ -237,7 +267,7 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
         const title = form.querySelector('input[name="title"]').value;
         const md = (typeof getMarkdown === "function") ? getMarkdown() : "";
         const id = form.querySelector('input[name="id"]')?.value;
-        const coverImageUrl = getFirstImageUrl(md);
+        const coverImageUrl = getFirstImageUrl(md) || getFirstVideoThumbnailUrl(md);
 
         const obj = { id, title, body_markdown: md, cover_image_url: coverImageUrl };
         const res = await fetch("/api/posts", {

@@ -1,15 +1,9 @@
 import { layout } from './layout'
 import { marked } from 'marked'
 import { sanitizePostHtml } from '../lib/sanitize'
-import { escapeHtml } from '../lib/html'
+import { escapeHtml, extractFirstImage } from '../lib/html'
 
 export function renderPostsList(posts: any[], notice: any = null, currentUser?: { username: string; role: string } | null) {
-  function extractFirstImage(body: string) {
-  if (!body) return ''
-  const m = body.match(/!\[[^\]]*\]\(([^)]+)\)/)
-  return m ? m[1] : ''
-  }
-
   function resolveCoverImage(p: any) {
     const coverImageUrl = String(p.cover_image_url || '')
     if (coverImageUrl) return coverImageUrl
