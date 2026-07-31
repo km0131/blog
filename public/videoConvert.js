@@ -273,46 +273,69 @@ var toBlobURL = async (url, mimeType, progress = false, cb) => {
 };
 
 // src/frontend/videoConvert.ts
-var ffmpegPromise = null;
-async function loadFFmpeg() {
-  if (!ffmpegPromise) {
-    ffmpegPromise = (async () => {
-      const coreBaseURL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
-      const ffmpeg = new FFmpeg;
-      await ffmpeg.load({
-        coreURL: await toBlobURL(`${coreBaseURL}/ffmpeg-core.js`, "text/javascript"),
-        wasmURL: await toBlobURL(`${coreBaseURL}/ffmpeg-core.wasm`, "application/wasm")
-      });
-      return ffmpeg;
-    })();
+async function withFFmpeg(fn) {
+  const coreBaseURL = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+  const ffmpeg = new FFmpeg;
+  await ffmpeg.load({
+    coreURL: await toBlobURL(`${coreBaseURL}/ffmpeg-core.js`, "text/javascript"),
+    wasmURL: await toBlobURL(`${coreBaseURL}/ffmpeg-core.wasm`, "application/wasm")
+  });
+  try {
+    return await fn(ffmpeg);
+  } finally {
+    ffmpeg.terminate();
   }
-  return ffmpegPromise;
 }
 function isMovFile(file) {
   const name = (file.name || "").toLowerCase();
   return file.type === "video/quicktime" || name.endsWith(".mov");
 }
+function isVideoFile(file) {
+  return file.type.startsWith("video/") || isMovFile(file);
+}
+async function extractThumbnail(file) {
+  return withFFmpeg(async (ffmpeg) => {
+    const ext = (file.name.match(/\.[^.]+$/)?.[0] || ".mp4").toLowerCase();
+    const inputName = "thumb-input" + ext;
+    const outputName = "thumb-output.png";
+    try {
+      await ffmpeg.writeFile(inputName, await fetchFile(file));
+      const ret = await ffmpeg.exec(["-i", inputName, "-frames:v", "1", outputName]);
+      if (ret !== 0)
+        throw new Error("failed to extract video thumbnail");
+      const data = await ffmpeg.readFile(outputName);
+      const baseName = (file.name || "video").replace(/\.[^.]+$/, "");
+      return new File([data.buffer], `${baseName}-thumb.png`, { type: "image/png" });
+    } finally {
+      await ffmpeg.deleteFile(inputName).catch(() => {});
+      await ffmpeg.deleteFile(outputName).catch(() => {});
+    }
+  });
+}
 async function convertMovToMp4(file, onProgress) {
-  const ffmpeg = await loadFFmpeg();
-  const inputName = "input.mov";
-  const outputName = "output.mp4";
-  const onFFmpegProgress = ({ progress }) => {
-    onProgress?.(progress);
-  };
-  ffmpeg.on("progress", onFFmpegProgress);
-  try {
-    await ffmpeg.writeFile(inputName, await fetchFile(file));
-    await ffmpeg.exec(["-i", inputName, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart", outputName]);
-    const data = await ffmpeg.readFile(outputName);
-    const baseName = (file.name || "video").replace(/\.[^.]+$/, "");
-    return new File([data.buffer], `${baseName}.mp4`, { type: "video/mp4" });
-  } finally {
-    ffmpeg.off("progress", onFFmpegProgress);
-    await ffmpeg.deleteFile(inputName).catch(() => {});
-    await ffmpeg.deleteFile(outputName).catch(() => {});
-  }
+  return withFFmpeg(async (ffmpeg) => {
+    const inputName = "input.mov";
+    const outputName = "output.mp4";
+    const onFFmpegProgress = ({ progress }) => {
+      onProgress?.(progress);
+    };
+    ffmpeg.on("progress", onFFmpegProgress);
+    try {
+      await ffmpeg.writeFile(inputName, await fetchFile(file));
+      await ffmpeg.exec(["-i", inputName, "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac", "-movflags", "+faststart", outputName]);
+      const data = await ffmpeg.readFile(outputName);
+      const baseName = (file.name || "video").replace(/\.[^.]+$/, "");
+      return new File([data.buffer], `${baseName}.mp4`, { type: "video/mp4" });
+    } finally {
+      ffmpeg.off("progress", onFFmpegProgress);
+      await ffmpeg.deleteFile(inputName).catch(() => {});
+      await ffmpeg.deleteFile(outputName).catch(() => {});
+    }
+  });
 }
 export {
+  isVideoFile,
   isMovFile,
+  extractThumbnail,
   convertMovToMp4
 };
