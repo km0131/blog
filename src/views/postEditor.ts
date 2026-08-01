@@ -68,18 +68,9 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
       const editor = initEditor("editor-root");
       const previewPane = document.getElementById("preview-pane");
 
-      // 編集時の初期値セット（生のMarkdownをエディタにセット）
-      ${post ? `
-        const initialMarkdown = ${JSON.stringify(post.body_markdown).replace(/</g, '\\u003c')};
-        if (typeof setMarkdown === 'function') {
-          setMarkdown(initialMarkdown);
-        } else if (editor && initialMarkdown) {
-          // フォールバック: そのままテキストとして挿入
-          editor.chain().focus().setContent(initialMarkdown).run();
-        }
-        // 初期プレビューを更新
-        updatePreview();
-      ` : ''}
+      // 既存投稿のカバー画像URL(動画サムネイル等)。今回のセッションで動画を
+      // 再アップロードしなければ、保存時にこれを使い回してカバー画像が消えないようにする。
+      const existingCoverImageUrl = ${JSON.stringify(post?.cover_image_url || null)};
 
       function updatePreview() {
         if (typeof getMarkdown === "function") {
@@ -161,6 +152,21 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
       if (editor) {
         editor.on("update", updatePreview);
       }
+
+      // 編集時の初期値セット（生のMarkdownをエディタにセット）
+      // updatePreview/convertVideoTags等が使う const 群より後でないと呼び出し時に
+      // ReferenceError (TDZ) になるため、この位置で実行する。
+      ${post ? `
+        const initialMarkdown = ${JSON.stringify(post.body_markdown).replace(/</g, '\\u003c')};
+        if (typeof setMarkdown === 'function') {
+          setMarkdown(initialMarkdown);
+        } else if (editor && initialMarkdown) {
+          // フォールバック: そのままテキストとして挿入
+          editor.chain().focus().setContent(initialMarkdown).run();
+        }
+        // 初期プレビューを更新
+        updatePreview();
+      ` : ''}
 
       // iPhone(mov)動画をアップロード前にブラウザ上でmp4へ変換する(ffmpeg.wasm、/videoConvert.js内で使う瞬間まで遅延ロード)
       const videoConvertModule = import("/videoConvert.js");
@@ -267,7 +273,7 @@ export async function renderPostEditor(post: any = null, currentUser?: { usernam
         const title = form.querySelector('input[name="title"]').value;
         const md = (typeof getMarkdown === "function") ? getMarkdown() : "";
         const id = form.querySelector('input[name="id"]')?.value;
-        const coverImageUrl = getFirstImageUrl(md) || getFirstVideoThumbnailUrl(md);
+        const coverImageUrl = getFirstImageUrl(md) || getFirstVideoThumbnailUrl(md) || existingCoverImageUrl;
 
         const obj = { id, title, body_markdown: md, cover_image_url: coverImageUrl };
         const res = await fetch("/api/posts", {
